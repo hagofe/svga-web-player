@@ -1,6 +1,6 @@
 {
   "name": "@hagoss/svga-web-player",
-  "version": "2.6.9",
+  "version": "2.7.3",
   "type": "module",
   "description": "Lightweight SVGA Web Player",
   "main": "dist/index.mjs",

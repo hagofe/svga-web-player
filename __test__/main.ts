@@ -1,10 +1,18 @@
-import { Parser, Player } from '../src/index'
+import { Parser, Player, SVGAConfig, type SectionMode } from '../src/index'
 
 const canvas = document.getElementById('canvas') as HTMLCanvasElement
 const select = document.getElementById('svga-select') as HTMLSelectElement
+const sectionModeSelect = document.getElementById(
+  'section-mode-select'
+) as HTMLSelectElement
+const globalIntroCheckbox = document.getElementById(
+  'global-intro'
+) as HTMLInputElement
+const statusEl = document.getElementById('status') as HTMLDivElement
 
 // 使用 new URL + import.meta.url 显式引入静态资源，确保构建产物包含对应文件
 const svgaKeys = [
+  'headframe_00000',
   'angel',
   'shape-path-undefined',
   '11',
@@ -31,12 +39,28 @@ async function ensureParser(): Promise<Parser> {
   return parser
 }
 
+function getSelectedSectionMode(): SectionMode {
+  return (sectionModeSelect?.value as SectionMode) || 'auto'
+}
+
+function updateStatus(p: Player): void {
+  if (!statusEl) return
+  const cut = p.videoEntity?.loopStartFrame
+  const phase =
+    cut !== undefined ? (p.currentFrame < cut ? 'intro' : 'loop') : 'plain'
+  statusEl.textContent = `frame: ${p.currentFrame} / ${p.totalFrames} | mode: ${p.config.sectionMode} | phase: ${phase}${cut !== undefined ? ` (cut=${cut})` : ''}`
+}
+
 async function ensurePlayer(): Promise<Player> {
   if (player === null) {
     player = new Player({
       container: canvas,
-      loop: true
+      loop: true,
+      sectionMode: getSelectedSectionMode()
     })
+    player.onProcess = () => {
+      if (player) updateStatus(player)
+    }
   }
   return player
 }
@@ -45,7 +69,12 @@ async function loadSvga(url: string): Promise<void> {
   const theParser = await ensureParser()
   const svga = await theParser.load(url)
   const thePlayer = await ensurePlayer()
+  thePlayer.setConfig({
+    ...thePlayer.config,
+    sectionMode: getSelectedSectionMode()
+  })
   await thePlayer.mount(svga)
+  updateStatus(thePlayer)
 }
 
 function getSelectedUrl(): string {
@@ -72,9 +101,28 @@ async function loadSelected(): Promise<void> {
 
 ;(window as any).loadSelected = loadSelected
 ;(window as any).start = (): void => safeAction((p) => p.start())
+;(window as any).resetIntro = (): void =>
+  safeAction((p) => {
+    p.resetIntro()
+    updateStatus(p)
+  })
 ;(window as any).pause = (): void => safeAction((p) => p.pause())
 ;(window as any).resume = (): void => safeAction((p) => p.resume())
 ;(window as any).stop = (): void => safeAction((p) => p.stop())
+
+sectionModeSelect?.addEventListener('change', () => {
+  safeAction((p) => {
+    p.setConfig({
+      ...p.config,
+      sectionMode: getSelectedSectionMode()
+    })
+    updateStatus(p)
+  })
+})
+
+globalIntroCheckbox?.addEventListener('change', () => {
+  SVGAConfig.enableIntroAnimation = globalIntroCheckbox.checked
+})
 ;(window as any).clear = (): void => {
   if (player) player.clear()
 }

@@ -60,7 +60,8 @@ function drawSprite(
   replaceElement: ReplaceElement | undefined,
   dynamicElement: DynamicElement | undefined
 ): void {
-  const frame = sprite.frames[currentFrame]
+  const frame = sprite.frames[currentFrame - (sprite.frameOffset ?? 0)]
+  if (!frame) return
 
   if (frame.alpha < 0.05) return
 

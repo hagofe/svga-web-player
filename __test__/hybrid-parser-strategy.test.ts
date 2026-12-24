@@ -42,7 +42,8 @@ describe('HybridParser strategy', () => {
 
     expect(wasmParser.init).toHaveBeenCalledOnce()
     expect(wasmParser.load).toHaveBeenCalledWith(
-      'https://example.com/auto.svga'
+      'https://example.com/auto.svga',
+      { parserStrategy: 'auto' }
     )
     expect(WorkerMock).not.toHaveBeenCalled()
   })

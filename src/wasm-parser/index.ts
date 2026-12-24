@@ -1,3 +1,8 @@
+import {
+  probeSections,
+  readSection,
+  type SectionSource
+} from '../parser/sections'
 /**
  * WASM SVGA Parser Integration (Lazy Parsing)
  *
@@ -44,6 +49,7 @@ function uint8ArrayToString(u8a: Uint8Array): string {
 // WASM module types (from pkg/svga_wasm.d.ts)
 interface SvgaDocument {
   free(): void
+  release_images(): void
   version: string
   width: number
   height: number
@@ -60,7 +66,10 @@ interface SvgaDocument {
 interface WasmModule {
   // Bundler target exports init as named export (auto-called on import)
   init: () => void
-  SvgaDocument: new (data: Uint8Array) => SvgaDocument
+  SvgaDocument: {
+    new (data: Uint8Array): SvgaDocument
+    from_protobuf(data: Uint8Array): SvgaDocument
+  }
   // Raw Transfer memory access
   wasm_memory: () => WebAssembly.Memory
   raw_frame_size: () => number
@@ -130,6 +139,7 @@ class LazyVideo implements Video {
   public dynamicElements: DynamicElements = {}
   public sprites: VideoSprite[]
 
+  private destroyed = false
   private _doc: SvgaDocument // Keep reference to avoid GC
   private _memoryReader: WasmMemoryReader
   private _wasmModule: WasmModule
@@ -416,7 +426,10 @@ class LazyVideo implements Video {
     }
   }
   public destroy() {
-    this._doc.free()
+    if (!this.destroyed) {
+      this.destroyed = true
+      this._doc.free()
+    }
   }
 }
 
@@ -427,7 +440,11 @@ export class WasmParser implements IWasmParser {
   private wasmModule: WasmModule | null = null
   private wasmSupported: boolean | null = null
   private initPromise: Promise<void> | null = null
-  private options: ParserConfigOptions = {}
+  private options: ParserConfigOptions
+
+  constructor(options: ParserConfigOptions = {}) {
+    this.options = options
+  }
 
   async init(): Promise<void> {
     if (this.initPromise) return this.initPromise
@@ -461,17 +478,31 @@ export class WasmParser implements IWasmParser {
   /**
    * Load and parse SVGA from URL
    */
-  async load(url: string): Promise<Video> {
+  async load(url: string, options?: ParserConfigOptions): Promise<Video> {
     await this.init()
     if (!this.isWasmSupported()) {
       throw new Error('[WasmParser] WASM not supported')
     }
     const response = await fetch(url)
+    if (!response.ok) {
+      const statusText = response.statusText ? ` ${response.statusText}` : ''
+      const error = Object.assign(
+        new Error(
+          `[WasmParser] Failed to fetch SVGA: HTTP ${response.status}${statusText}`
+        ),
+        { name: 'HttpError', status: response.status }
+      )
+      throw error
+    }
     const data = await response.arrayBuffer()
-    const video = await this.parseWithWasm(data, url, this.options)
+    const mergedOptions = options
+      ? { ...this.options, ...options }
+      : this.options
+    const video = await this.parseWithWasm(data, url, mergedOptions)
     if (!video) {
       throw new Error('[WasmParser] Failed to parse SVGA')
     }
+    video.sourceUrl = url
     return video
   }
 
@@ -484,10 +515,66 @@ export class WasmParser implements IWasmParser {
 
     try {
       const uint8Data = new Uint8Array(data)
+      const metadata = probeSections(uint8Data)
+      if (metadata)
+        return await this.parseSection(
+          {
+            data: uint8Data,
+            metadata,
+            backend: 'wasm',
+            disableBitmap: options.isDisableImageBitmapShim ?? false,
+            imageConcurrency: options.maxImageDecodeConcurrency
+          },
+          false
+        )
+      return await this.decodeDocument(uint8Data, options)
+    } catch (error) {
+      logger.error('Parse error:', error)
+      return null
+    }
+  }
 
-      // 1. Create Document (Lazy Handle) - Fast!
-      const doc = new this.wasmModule.SvgaDocument(uint8Data)
+  /** Internal: `shared` lists image keys the loop entity already decoded. */
+  async parseSection(
+    source: SectionSource,
+    intro: boolean,
+    shared: string[] = []
+  ): Promise<Video> {
+    await this.init()
+    const section = readSection(source, intro, shared)
+    const video = await this.decodeDocument(
+      section.protobuf,
+      {
+        isDisableImageBitmapShim: source.disableBitmap,
+        maxImageDecodeConcurrency: source.imageConcurrency
+      },
+      true
+    )
+    video.sprites.forEach((sprite, index) => {
+      sprite.frameOffset = section.offsets[index]
+    })
+    if (!intro) {
+      video.loopStartFrame = source.metadata.cut
+      video.sections = source
+    }
+    return video
+  }
 
+  private async decodeDocument(
+    uint8Data: Uint8Array,
+    options: ParserConfigOptions,
+    protobuf = false
+  ): Promise<Video> {
+    if (!this.wasmModule) throw new Error('WASM unavailable')
+
+    // 1. Create Document (Lazy Handle) - Fast!
+    const doc = protobuf
+      ? this.wasmModule.SvgaDocument.from_protobuf(uint8Data)
+      : new this.wasmModule.SvgaDocument(uint8Data)
+
+    const images: RawImages = {}
+    let failed = false
+    try {
       // 2. Create Memory Reader for True Raw Transfer
       const memory = this.wasmModule.wasm_memory()
       const memoryReader = new WasmMemoryReader(
@@ -499,7 +586,7 @@ export class WasmParser implements IWasmParser {
 
       // 3. Decode Images with concurrency limit
       const rawImages = doc.get_images()
-      const images: RawImages = {}
+      doc.release_images()
 
       const imageKeys = Object.keys(rawImages)
       const concurrency =
@@ -509,6 +596,7 @@ export class WasmParser implements IWasmParser {
       await forEachWithConcurrency(
         imageKeys,
         async (key) => {
+          if (failed) return
           const imageData = rawImages[key]
           if (
             !options.isDisableImageBitmapShim &&
@@ -517,13 +605,16 @@ export class WasmParser implements IWasmParser {
             try {
               const blob = new Blob([imageData])
               const bitmap = await createBitmap(blob)
-              images[key] = bitmap
+              if (failed) bitmap.close()
+              else images[key] = bitmap
               return
-            } catch (_e) {
+            } catch {
+              if (failed) return
               logger.warn(`Failed to create bitmap for ${key}`)
             }
           }
 
+          if (failed) return
           const value = uint8ArrayToString(imageData)
           images[key] = btoa(value)
         },
@@ -533,8 +624,18 @@ export class WasmParser implements IWasmParser {
       // 4. Return Lazy Video with Memory Reader
       return new LazyVideo(doc, images, memoryReader, this.wasmModule)
     } catch (error) {
-      logger.error('Parse error:', error)
-      return null
+      failed = true
+      Object.values(images).forEach((image) => {
+        if (image && typeof image !== 'string' && 'close' in image) {
+          try {
+            image.close()
+          } catch {
+            // Ignore already-closed bitmap errors during cleanup
+          }
+        }
+      })
+      doc.free()
+      throw error
     }
   }
 

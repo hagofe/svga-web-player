@@ -136,6 +136,20 @@ impl SvgaDocument {
         Ok(SvgaDocument { movie })
     }
 
+    /// Decode a section already selected by the streaming protocol reader.
+    /// Avoid a second compression/decompression roundtrip at the JS/WASM boundary.
+    pub fn from_protobuf(data: &[u8]) -> Result<SvgaDocument, JsValue> {
+        let movie = proto::MovieEntity::decode(data)
+            .map_err(|e| JsValue::from_str(&format!("Protobuf decode error: {}", e)))?;
+        Ok(SvgaDocument { movie })
+    }
+
+    /// Image bytes have been handed to JS; frame access never uses them again.
+    pub fn release_images(&mut self) {
+        self.movie.images.clear();
+        self.movie.images.shrink_to_fit();
+    }
+
     /// Get SVGA version
     #[wasm_bindgen(getter)]
     pub fn version(&self) -> String {

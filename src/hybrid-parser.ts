@@ -8,8 +8,18 @@
 import type { Video, ParserConfigOptions, ParserStrategy } from './types'
 import { getWasmParser } from './wasm-parser'
 import { Parser as JsParser } from './parser'
-import { globalParseQueue } from './utils/global-queue'
+import { globalParseQueue, introParseQueue } from './utils/global-queue'
 import { logger } from './logger'
+
+function isHttpFetchError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    typeof (error as { status?: unknown }).status === 'number' &&
+    (error as { name?: unknown }).name === 'HttpError'
+  )
+}
 
 export class HybridParser {
   private jsParser: JsParser | null = null
@@ -31,6 +41,7 @@ export class HybridParser {
     // Apply global concurrency limit if specified
     if (options.globalConcurrencyLimit !== undefined) {
       globalParseQueue.setLimit(options.globalConcurrencyLimit)
+      introParseQueue.setLimit(options.globalConcurrencyLimit)
     }
   }
 
@@ -94,6 +105,9 @@ export class HybridParser {
         }
         logger.warn('WASM parse returned null, falling back to JS')
       } catch (error) {
+        if (isHttpFetchError(error)) {
+          throw error
+        }
         logger.warn('WASM parse failed, falling back to JS:', error)
       }
     }
@@ -106,7 +120,7 @@ export class HybridParser {
    * Load using WASM parser
    */
   private async loadWithWasm(url: string): Promise<Video | null> {
-    return getWasmParser().load(url)
+    return getWasmParser().load(url, this.options)
   }
 
   /**
@@ -138,6 +152,7 @@ export class HybridParser {
    */
   static setGlobalConcurrencyLimit(limit: number): void {
     globalParseQueue.setLimit(limit)
+    introParseQueue.setLimit(limit)
   }
 
   /**

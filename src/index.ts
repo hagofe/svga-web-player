@@ -33,6 +33,9 @@ export type {
   RendererInitOptions,
   PlayerConfigOptions,
   PlayerConfig,
+  PlayerFillMode,
+  PlayerPlayMode,
+  SectionMode,
   DynamicElement,
   DynamicElements,
   ReplaceElement,
@@ -46,3 +49,5 @@ export type {
 // logger
 export { setLogLevel } from './logger'
 export type { LogLevel } from './logger'
+
+export { SVGAConfig } from './config'
