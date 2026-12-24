@@ -1,13 +1,14 @@
 {
   "$schema": "https://unpkg.com/release-it@19/schema/release-it.json",
   "git": {
-    "commitMessage": "chore(release): v${version}"
+    "commitMessage": "chore(release): v${version}",
+    "tagName": "v${version}"
   },
   "npm": {
-    "publish": true,
-    "publishArgs": [
-      "--ignore-scripts"
-    ]
+    "publish": false
+  },
+  "github": {
+    "release": true
   },
   "plugins": {
     "@release-it/conventional-changelog": {
