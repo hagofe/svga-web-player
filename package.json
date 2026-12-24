@@ -44,7 +44,7 @@
   },
   "files": [
     "dist",
-    "dist/svga-parser.wasm"
+    "NOTICE"
   ],
   "author": "hagoss contributors",
   "license": "Apache-2.0",
