@@ -80,3 +80,10 @@ export class AsyncQueue {
  * Default limit: 2 concurrent parses.
  */
 export const globalParseQueue = new AsyncQueue(DEFAULT_GLOBAL_PARSE_CONCURRENCY)
+
+/**
+ * Intro reloads for two-stage files. Kept apart from globalParseQueue, whose
+ * slots also cover downloads, so an intro never waits for unrelated network
+ * requests; the global concurrency limit applies to both queues.
+ */
+export const introParseQueue = new AsyncQueue(DEFAULT_GLOBAL_PARSE_CONCURRENCY)

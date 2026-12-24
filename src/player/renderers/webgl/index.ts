@@ -11,6 +11,10 @@ import { SharedWebGLRenderer } from './shared-context'
 let instanceCounter = 0
 
 export class WebGLRenderer implements IRenderer {
+  /** A fresh instance of the same class; subclasses with constructor arguments override this. */
+  fork(): WebGLRenderer {
+    return new (this.constructor as new () => WebGLRenderer)()
+  }
   name = 'webgl' as const
 
   private _id: string
@@ -37,7 +41,8 @@ export class WebGLRenderer implements IRenderer {
       this._id,
       options.canvas,
       options.videoEntity,
-      options.bitmapsCache
+      options.bitmapsCache,
+      options
     )
   }
 

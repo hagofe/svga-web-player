@@ -3,6 +3,42 @@
 This repository starts from a public source snapshot. Earlier release notes are
 kept without links to the source-control system that produced them.
 
+## 2.7.3 (2026-12-18)
+
+
+### Bug Fixes
+
+* **build:** exclude unused WebGL and earcut from Canvas bundles
+
+## 2.7.2 (2026-12-03)
+
+
+### Bug Fixes
+
+* **build:** shim @protobufjs/inquire to remove eval from parser bundles
+
+## 2.7.1 (2026-12-02)
+
+
+### Bug Fixes
+
+* **player:** add 11 backwards-compatible TS patches for 2.7.1
+
+# 2.7.0 (2026-11-24)
+
+
+### Bug Fixes
+
+* add per-player sectionMode/resetIntro and fix two-stage blockers
+* 修复两段式播放缺陷并优化分段解析性能
+
+
+### Features
+
+* **playground:** add two-stage sectionMode and resetIntro controls
+* 提交两段式svga说明文档
+* 支持开场段+循环段的svga格式
+
 ## 2.6.9 (2026-07-22)
 
 

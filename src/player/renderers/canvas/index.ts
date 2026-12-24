@@ -22,6 +22,10 @@ interface CurrentPoint {
 }
 
 export class CanvasRenderer implements IRenderer {
+  /** A fresh instance of the same class; subclasses with constructor arguments override this. */
+  fork(): CanvasRenderer {
+    return new (this.constructor as new () => CanvasRenderer)()
+  }
   name = 'canvas' as const
   private _options: RendererOptions | null = null
   private _ofsCanvas: HTMLCanvasElement | OffscreenCanvas | null = null
@@ -155,7 +159,8 @@ function drawSprite(
   replaceElement: ReplaceElement | undefined,
   dynamicElement: DynamicElement | undefined
 ): void {
-  const frame = sprite.frames[currentFrame]
+  const frame = sprite.frames[currentFrame - (sprite.frameOffset ?? 0)]
+  if (!frame) return
 
   if (frame.alpha < 0.05) return
 
@@ -171,7 +176,8 @@ function drawSprite(
     frame.transform?.ty ?? 0
   )
 
-  if (bitmap !== undefined) {
+  const source = replaceElement ?? bitmap
+  if (source !== undefined) {
     if (frame.maskPath !== null) {
       drawBezier(
         context,
@@ -181,17 +187,7 @@ function drawSprite(
       )
       context.clip()
     }
-    if (replaceElement !== undefined) {
-      context.drawImage(
-        replaceElement,
-        0,
-        0,
-        frame.layout.width,
-        frame.layout.height
-      )
-    } else {
-      context.drawImage(bitmap, 0, 0, frame.layout.width, frame.layout.height)
-    }
+    context.drawImage(source, 0, 0, frame.layout.width, frame.layout.height)
   }
 
   if (dynamicElement !== undefined) {

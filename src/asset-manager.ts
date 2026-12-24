@@ -71,8 +71,17 @@ export class AssetManager {
       return cached
     }
 
-    // Create loading promise
-    const loadingPromise = this.loadAndCache(normalizedUrl, loadFn)
+    // Create loading promise and self-clean on failure so subsequent retries succeed
+    const loadingPromise = this.loadAndCache(normalizedUrl, loadFn).catch(
+      (error) => {
+        if (this.videoCache.get(normalizedUrl) === loadingPromise) {
+          this.videoCache.delete(normalizedUrl)
+          this.refCount.delete(normalizedUrl)
+          this.clearBitmaps(normalizedUrl)
+        }
+        throw error
+      }
+    )
     this.videoCache.set(normalizedUrl, loadingPromise)
     this.refCount.set(normalizedUrl, 1)
 
@@ -155,6 +164,12 @@ export class AssetManager {
       }
     })
 
+    this.videoCache.forEach((promise) => {
+      void promise.then(
+        (video) => video.destroy?.(),
+        () => {}
+      )
+    })
     this.videoCache.clear()
     this.bitmapCache.clear()
     this.refCount.clear()
@@ -213,10 +228,17 @@ export class AssetManager {
   }
 
   private cleanup(normalizedUrl: string): void {
-    // Remove video cache
+    // Free native WASM documents when the final shared owner releases the asset.
+    void this.videoCache.get(normalizedUrl)?.then(
+      (video) => video.destroy?.(),
+      () => {}
+    )
     this.videoCache.delete(normalizedUrl)
     this.refCount.delete(normalizedUrl)
+    this.clearBitmaps(normalizedUrl)
+  }
 
+  private clearBitmaps(normalizedUrl: string): void {
     // Remove associated bitmaps
     const prefix = `${normalizedUrl}#`
     const keysToDelete: string[] = []

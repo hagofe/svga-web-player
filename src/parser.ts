@@ -1,14 +1,19 @@
 import { Video, ParserConfigOptions, IParser } from './types'
-import { parseWithCore } from './parser/core'
+import { parseSectionWithCore, parseWithCore } from './parser/core'
+import { trimSection, type SectionSource } from './parser/sections'
 import { logger } from './logger'
 import { reportViteOptimizerIntegrationDiagnostic } from './vite-optimizer-diagnostic'
 import type {
+  ParserWorkerLoadRequest,
   ParserWorkerRequest,
-  ParserWorkerResponse
+  ParserWorkerResponse,
+  ParserWorkerSectionRequest
 } from './parser/protocol'
 
+type ParserWorkerSuccess = Extract<ParserWorkerResponse, { ok: true }>
+
 interface PendingRequest {
-  resolve: (video: Video) => void
+  resolve: (response: ParserWorkerSuccess) => void
   reject: (error: Error) => void
   workerUrl: string
 }
@@ -17,6 +22,11 @@ interface PendingRequest {
 // current page share the result, while a page refresh starts with a clean state.
 const unavailableWorkerUrls = new Set<string>()
 const loggedWorkerFallbackUrls = new Set<string>()
+
+// Two-stage sources a Worker produced, keyed to the parser whose Worker reloads
+// their intros; destroyed parsers hand that work to a fallback parser.
+const sectionOwners = new WeakMap<SectionSource, Parser>()
+const destroyedParsers = new WeakSet<Parser>()
 
 type WorkerChannelFailureKind =
   | 'construction'
@@ -153,6 +163,7 @@ export class Parser implements IParser {
     }
 
     const { isDisableImageBitmapShim, maxImageDecodeConcurrency } = this
+    destroyedParsers.delete(this)
 
     // 非 Worker 模式：直接调用核心解析逻辑
     if (!this.useWorker) {
@@ -162,22 +173,24 @@ export class Parser implements IParser {
       })
     }
 
-    const request: ParserWorkerRequest = {
+    const request: ParserWorkerLoadRequest = {
       requestId: ++this.nextRequestId,
       url,
       options: { isDisableImageBitmapShim, maxImageDecodeConcurrency }
     }
+    const parse = () => parseWithCore(request.url, request.options)
     const workerUrl = this.resolveWorkerUrl()
     const sessionGeneration = this.sessionGeneration
 
     if (!this.worker && unavailableWorkerUrls.has(workerUrl.href)) {
       logWorkerFallback(workerUrl.href, 'previous Worker failure')
-      return await this.loadWithMainThread(request, sessionGeneration)
+      return await this.loadWithMainThread(parse, sessionGeneration)
     }
 
     try {
-      const video = await this.loadWithWorker(request, workerUrl)
+      const { video } = await this.loadWithWorker(request, workerUrl)
       this.throwIfSessionCancelled(sessionGeneration)
+      if (video.sections) sectionOwners.set(video.sections, this)
       return video
     } catch (error) {
       // A Worker parse response is a plain Error and must not repeat the same
@@ -187,16 +200,59 @@ export class Parser implements IParser {
       recordWorkerChannelFailure(error)
       this.throwIfSessionCancelled(sessionGeneration)
       logWorkerFallback(error.workerUrl, error.message)
-      return await this.loadWithMainThread(request, sessionGeneration)
+      return await this.loadWithMainThread(parse, sessionGeneration)
     }
   }
 
+  /**
+   * @internal Reloads one Player's intro in this parser's Worker. Like load(),
+   * only execution-channel failures fall back to the main-thread JS core.
+   */
+  async parseSection(source: SectionSource, shared: string[]): Promise<Video> {
+    const parse = () => parseSectionWithCore(source, true, shared)
+    const sessionGeneration = this.sessionGeneration
+    if (!this.useWorker)
+      return this.loadWithMainThread(parse, sessionGeneration)
+    const workerUrl = this.resolveWorkerUrl()
+    if (!this.worker && unavailableWorkerUrls.has(workerUrl.href)) {
+      logWorkerFallback(workerUrl.href, 'previous Worker failure')
+      return this.loadWithMainThread(parse, sessionGeneration)
+    }
+    const request: ParserWorkerSectionRequest = {
+      requestId: ++this.nextRequestId,
+      kind: 'section',
+      source,
+      shared
+    }
+    try {
+      const response = await this.loadWithWorker(request, workerUrl)
+      this.throwIfSessionCancelled(sessionGeneration)
+      // The Worker verified the seek on its copy; the main thread keeps only the tail too.
+      if (response.trimmed) trimSection(source)
+      return response.video
+    } catch (error) {
+      if (!(error instanceof WorkerChannelError)) throw error
+      recordWorkerChannelFailure(error)
+      this.throwIfSessionCancelled(sessionGeneration)
+      logWorkerFallback(error.workerUrl, error.message)
+      return this.loadWithMainThread(parse, sessionGeneration)
+    }
+  }
+
+  /** @internal True when no Worker or main-thread request is in flight. */
+  isIdle(): boolean {
+    return (
+      this.pendingRequests.size === 0 &&
+      this.pendingMainThreadFallbackCancellations.size === 0
+    )
+  }
+
   private async loadWithMainThread(
-    request: ParserWorkerRequest,
+    parse: () => Promise<Video>,
     sessionGeneration: number
   ): Promise<Video> {
     this.throwIfSessionCancelled(sessionGeneration)
-    // parseWithCore has no cancellation API. Racing it against the current
+    // The JS core has no cancellation API. Racing it against the current
     // session lets destroy() settle callers immediately while the attached
     // handlers safely ignore a late parse result or error.
     let cancel!: (error: Error) => void
@@ -205,10 +261,7 @@ export class Parser implements IParser {
     })
     this.pendingMainThreadFallbackCancellations.add(cancel)
     try {
-      const video = await Promise.race([
-        parseWithCore(request.url, request.options),
-        cancellation
-      ])
+      const video = await Promise.race([parse(), cancellation])
       this.throwIfSessionCancelled(sessionGeneration)
       return video
     } finally {
@@ -278,7 +331,7 @@ export class Parser implements IParser {
   private loadWithWorker(
     request: ParserWorkerRequest,
     workerUrl: URL
-  ): Promise<Video> {
+  ): Promise<ParserWorkerSuccess> {
     const worker = this.worker ?? this.createWorker(workerUrl)
 
     return new Promise((resolve, reject) => {
@@ -346,7 +399,7 @@ export class Parser implements IParser {
 
     this.pendingRequests.delete(response.requestId)
     if (response.ok) {
-      pendingRequest.resolve(response.video)
+      pendingRequest.resolve(response)
       return
     }
     if (response.failureKind === 'channel') {
@@ -386,6 +439,7 @@ export class Parser implements IParser {
    */
   public destroy(): void {
     this.sessionGeneration += 1
+    destroyedParsers.add(this)
     if (this.worker) this.releaseWorker(this.worker)
 
     const cancellationError = createCancellationError()
@@ -397,5 +451,51 @@ export class Parser implements IParser {
       reject(cancellationError)
     }
     this.pendingRequests.clear()
+  }
+}
+
+let introParser: Parser | null = null
+let introParserTimer: ReturnType<typeof setTimeout> | undefined
+/** A fallback intro parser releases its Worker after this much idle time. */
+const INTRO_PARSER_IDLE_MS = 10000
+
+/**
+ * @internal Parses one Player's intro from a JS-backend section source. A source
+ * that a Worker produced goes back to its parser's Worker; if that parser was
+ * destroyed, a lazily created fallback parser takes over and releases its Worker
+ * when idle. Sources parsed on the main thread (Worker disabled or unavailable)
+ * keep their intro on the main thread too.
+ */
+export async function parseIntro(
+  source: SectionSource,
+  shared: string[]
+): Promise<Video> {
+  const owner = sectionOwners.get(source)
+  if (!owner) return parseSectionWithCore(source, true, shared)
+  if (!destroyedParsers.has(owner)) {
+    try {
+      return await owner.parseSection(source, shared)
+    } catch (error) {
+      // Destroying the owning parser cancels its requests, not the Players still using the Video.
+      if (
+        !destroyedParsers.has(owner) ||
+        (error as Error | undefined)?.name !== 'AbortError'
+      )
+        throw error
+    }
+  }
+  if (introParserTimer !== undefined) clearTimeout(introParserTimer)
+  const parser = introParser ?? (introParser = new Parser())
+  try {
+    return await parser.parseSection(source, shared)
+  } finally {
+    if (parser.isIdle()) {
+      introParserTimer = setTimeout(() => {
+        if (introParser !== parser || !parser.isIdle()) return
+        introParser = null
+        parser.destroy()
+      }, INTRO_PARSER_IDLE_MS)
+      ;(introParserTimer as { unref?: () => void }).unref?.()
+    }
   }
 }

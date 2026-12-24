@@ -4,6 +4,8 @@
 
 这是一个 SVGA 在移动端 Web 上的播放器，它的目标是 **更轻量**、**更高效**
 
+新功能接入：[开场 + 循环 SDK 接入与行为变化说明](docs/two-stage-sdk-guide.md)，包含新增接口、原有接口变化、使用场景及资源释放示例。
+
 ## ✨ 新特性
 
 本项目在原 SVGAPlayer-Web-Lite 基础上进行了大幅重构，主要改进包括：
@@ -201,6 +203,8 @@ const enum PLAYER_PLAY_MODE {
   FALLBACKS = 'fallbacks'
 }
 
+type SectionMode = 'auto' | 'full' | 'loop-only'
+
 new Player({
   // 播放动画的 Canvas 元素
   container?: HTMLCanvasElement
@@ -238,6 +242,12 @@ new Player({
   // 开启后使用 `WebWorker` 确保动画按时执行（避免个别情况下浏览器延迟或停止执行动画任务）
   // https://developer.mozilla.org/en-US/docs/Web/API/Page_Visibility_API#Policies_in_place_to_aid_background_page_performance
   isOpenNoExecutionDelay?: boolean
+
+  // 两段式（开场 + 循环）资源的分段播放模式，默认值 'auto'
+  // 'auto': 默认两段模式，先播一次开场再无限循环后段，受 SVGAConfig.enableIntroAnimation 控制
+  // 'full': 无限循环完整时间轴 [0, total)（如特权包裹），保留含末帧完整帧间隔，忽略全局开场开关
+  // 'loop-only': 仅当前 Player 实例跳过开场，直接循环 [cut, total)，不修改全局 SVGAConfig
+  sectionMode?: SectionMode
 })
 ```
 
@@ -382,6 +392,64 @@ pnpm build:wasm
 # 构建
 pnpm build
 ```
+
+## 单文件开场 + 循环（AE 1.3.0）
+
+完整说明见 [新版本 SDK 接入文档](docs/two-stage-sdk-guide.md)。以下为功能摘要。
+
+带 `MovieParams.loopStartFrame` 私有标记（字段 100）的单时间轴文件，默认 `load → mount → start` 自动先播开场，再无限循环后段。业务不需要拆文件或监听段落结束。JS 主线程、Worker、WASM 均支持，帧号仍为原文件坐标。
+
+```ts
+import { Parser, Player, SVGAConfig, type SectionMode } from '@hagoss/svga-web-player'
+
+// 所有设备使用同一开关，在下次开始/恢复自动播放时读取。
+SVGAConfig.enableIntroAnimation = true
+const parser = new Parser()
+const video = await parser.load(url)
+const player = new Player({
+  container: canvas,
+  // 'auto'（默认）| 'full'（完整时间轴无限循环）| 'loop-only'（仅当前实例跳过开场）
+  sectionMode: 'auto' as SectionMode
+})
+await player.mount(video)
+player.start()
+
+// 复用 Player 需要对同一资源重播开场时：
+// player.stop()
+// player.resetIntro()
+// player.start()
+```
+
+只有默认全区间、无限、正向播放，且未指定业务 `loopStartFrame`，才使用自动分段调度，此时由 `PlayerConfig.sectionMode`（默认 `'auto'`）控制单个实例的行为：
+- `'auto'`（默认）：先播一次开场再无限循环后段，受全局 `SVGAConfig.enableIntroAnimation` 控制，进入循环后释放开场资源；
+- `'full'`：无限循环完整时间轴 `[0, total)`（如特权包裹等需要循环完整资源的场景），保留含末帧在内的完整帧间隔，忽略 `SVGAConfig.enableIntroAnimation`，不释放开场资源；
+- `'loop-only'`：仅当前 Player 实例跳过开场、不解码开场，直接循环 `[cut, total)`，不修改全局 `SVGAConfig`。
+
+显式 startFrame/endFrame、倒序、有限 loop 次数、业务 loopStartFrame 继续使用原时间轴和既有播放逻辑，优先于文件标记；只有起始帧早于切点时才补载开场，补载失败时仍按原区间播放（切点前缺少开场图层）。普通文件行为不变。
+
+自动模式 `pause/resume` 保留帧和帧内进度；同一个 Video 或相同 sourceUrl、尺寸的重新 mount 保留开场完成状态，开场未播完时也保留已解析的开场、不重新解析，更换资源重置；复用 Player 需要对同一资源重播开场时，可调用 `player.resetIntro()` 重置开场完成状态（无需销毁重建）。未 `await` `player.mount(video)` 即调用 `player.start()` 时，开场路径与直接循环路径都会安全等待绑定完成。stop 停止并清屏，下一次开始从尚未完成的开场起点或循环起点开始。页面隐藏或容器不可见时暂停，首次请求等待可见，不在后台消耗开场。容器检测依赖 IntersectionObserver；不支持的浏览器仍支持页面 visibilitychange。
+
+循环资源由 Video 共享，开场由每个 Player 独立持有。进入循环后释放开场位图、图层、帧缓存及 Canvas/WebGL 资源；destroy 不关闭其他 Player 仍使用的共享循环图片。解析层保留一份压缩数据用于重载开场，资源排序和偏移提示（字段 101–103）用于提前停止循环解压和按偏移读取开场；首次按偏移读取校验通过后，只保留图层段之后的压缩尾部。Worker 解析的资源，开场也在 Worker 中补载；WASM 资源与循环段一样在主线程补载。开场补载使用独立的全局队列，并发上限与 `globalConcurrencyLimit` 一致。透明前后缀裁剪使用 `VideoSprite.frameOffset`，自定义 renderer 也需按 `frame - (sprite.frameOffset ?? 0)` 取帧并跳过不存在的帧。
+
+自定义 renderer 可实现可选 `fork(): IRenderer`，返回独立实例以支持开场结束时释放 GPU 资源。没有 fork 的自定义 renderer 使用合并时间轴，保留私有开场资源至卸载/销毁，保证其原绘制行为。内置 Canvas/WebGL 已实现 fork，并用无参构造创建同一子类的新实例；构造函数需要参数的子类应自行覆盖 fork。Canvas 与 WebGL 都使用 `mount()` 传入的或 Video 上的替换/动态元素，开场期间同样生效。
+
+### 与 Android 的既有差异
+
+| 项目 | Web 既有行为 / 本次处理 |
+| --- | --- |
+| 暂停恢复 | 原 resume 会重新计时；自动两段模式新增真实恢复，普通及显式播放保持原行为 |
+| 可见性 | 原视窗检测默认关闭且仅停止绘制；自动两段模式自动检测并暂停时钟 |
+| 循环参数 | Web 已有业务 loopStartFrame，且 loop 支持 boolean；显式设置优先 |
+| 帧与回调 | totalFrames 是末帧索引；onProcess 无参数，通过 currentFrame 读取；开场切换不触发 onEnd |
+| 调度 | 自动模式使用 requestAnimationFrame 并在隐藏时暂停；不使用 isOpenNoExecutionDelay 的后台 Worker 时钟 |
+| 并发 | 不增加播放并发上限；保留已有解析队列和单资源图片解码并发配置 |
+| 音频 / 遮罩 | Web 旧实现没有音频、track matte；本次不扩展这些能力。Canvas 的 clipPath、矢量 KEEP 延续原实现，WebGL 的既有能力差异也保留 |
+| 渲染器 | WebGPU 尚未实现，仍按既有策略回退 |
+| 内存 | Web 压缩源保留在 JS 内存，Android 使用本地文件；不能直接把位图减少比例当成进程内存减少比例 |
+
+验证入口为 `__test__/sections-browser.html`（先 `pnpm build`，再运行 `pnpm exec vite --config __test__/sections.vite.config.ts`）；覆盖原尺寸像素对照、真实 Worker/WASM 和发布 bundle 的段落切换。单元测试使用 `pnpm test`。
+
+本次增加了 Rust/WASM 导出方法，部署时须重新执行完整 `pnpm build` 并一起更新 JS、Worker 和 WASM 文件，不能复用旧 WASM 二进制。
 
 ## 致谢
 

@@ -26,6 +26,7 @@
   <body>
     <div id="toolbar">
       <select id="svga-select">
+        <option value="headframe_00000">headframe_00000.svga (2-phase)</option>
         <option value="angel">angel.svga</option>
         <option value="shape-path-undefined">shape-path-undefined.svga</option>
         <option value="11">11.svga</option>
@@ -34,14 +35,25 @@
         <option value="kaola">kaola.svga</option>
         <option value="kingset">kingset.svga</option>
       </select>
+      <select id="section-mode-select" style="min-width: 150px">
+        <option value="auto">sectionMode: auto</option>
+        <option value="full">sectionMode: full</option>
+        <option value="loop-only">sectionMode: loop-only</option>
+      </select>
+      <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 13px">
+        <input id="global-intro" type="checkbox" checked />
+        enableIntroAnimation
+      </label>
       <button onclick="window.loadSelected()">Load</button>
       <button onclick="window.start()">Start</button>
+      <button onclick="window.resetIntro()">Reset Intro</button>
       <button onclick="window.pause()">Pause</button>
       <button onclick="window.resume()">Resume</button>
       <button onclick="window.stop()">Stop</button>
       <button onclick="window.clear()">Clear</button>
       <button onclick="window.destroy()">Destroy</button>
     </div>
+    <div id="status" style="margin: 8px 0; font-family: monospace; font-size: 13px"></div>
     <canvas id="canvas"></canvas>
     <script type="module" src="./main.ts"></script>
   </body>

@@ -1,5 +1,10 @@
 import { Video } from './types'
 
+/**
+ * @deprecated `DB` serializes `Video` via `JSON.stringify`, which cannot persist
+ * `ImageBitmap` assets or WASM `LazyVideo` instances, and will be removed in a
+ * future major release. Manage asset caching at the application or adapter layer instead.
+ */
 export class DB {
   private readonly storeName: string
   private readonly dbPromise: Promise<IDBDatabase>

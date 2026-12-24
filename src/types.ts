@@ -1,9 +1,12 @@
+import type { SectionSource } from './parser/sections'
 /**
  * Renderer interface for SVGA playback.
  * Implementations: CanvasRenderer, WebGLRenderer, WebGPURenderer
  */
 export interface IRenderer {
   name: 'webgpu' | 'webgl' | 'canvas'
+  /** Independent renderer for per-player intro resources. */
+  fork?(): IRenderer
   init(options: RendererInitOptions): Promise<void>
   drawFrame(frame: number): void
   prepare(): void
@@ -112,6 +115,9 @@ export interface IParser {
  * WASM-specific parser interface with additional capabilities.
  */
 export interface IWasmParser extends IParser {
+  /** Load and parse SVGA from URL with optional per-call options */
+  load(url: string, options?: ParserConfigOptions): Promise<Video>
+
   /** Parse SVGA from raw ArrayBuffer */
   parseWithWasm(
     data: ArrayBuffer,
@@ -303,6 +309,8 @@ export interface MovieSprite {
 }
 
 export interface VideoSprite {
+  /** Absolute original-timeline index of frames[0]. */
+  frameOffset?: number
   imageKey: string
   frames: VideoFrame[]
 }
@@ -317,6 +325,7 @@ export type ReplaceElement =
   | HTMLImageElement
   | HTMLCanvasElement
   | OffscreenCanvas
+  | ImageBitmap
 
 export interface ReplaceElements {
   [key: string]: ReplaceElement
@@ -326,6 +335,7 @@ export type DynamicElement =
   | HTMLImageElement
   | HTMLCanvasElement
   | OffscreenCanvas
+  | ImageBitmap
 
 export interface DynamicElements {
   [key: string]: DynamicElement
@@ -346,6 +356,11 @@ export interface Movie {
 }
 
 export interface Video {
+  sourceUrl?: string
+  loopStartFrame?: number
+  /** Internal, structured-clone-safe source for per-Player intro loading. */
+  sections?: SectionSource
+  destroy?: () => void
   version: string
   size: {
     width: number
@@ -361,14 +376,16 @@ export interface Video {
 
 export const enum PLAYER_FILL_MODE {
   /**
-   * 播放完成后停在首帧
+   * 播放完成后停在尾帧
    */
   FORWARDS = 'forwards',
   /**
-   * 播放完成后停在尾帧
+   * 播放完成后停在首帧
    */
   BACKWARDS = 'backwards'
 }
+
+export type PlayerFillMode = PLAYER_FILL_MODE | `${PLAYER_FILL_MODE}`
 
 export const enum PLAYER_PLAY_MODE {
   /**
@@ -380,6 +397,16 @@ export const enum PLAYER_PLAY_MODE {
    */
   FALLBACKS = 'fallbacks'
 }
+
+export type PlayerPlayMode = PLAYER_PLAY_MODE | `${PLAYER_PLAY_MODE}`
+
+/**
+ * Two-stage sectioned SVGA playback mode under default infinite forward playback:
+ * - 'auto': Play intro once if enabled, then loop [loopStartFrame, total) and release intro.
+ * - 'full': Loop the entire timeline [0, total) infinitely without releasing intro, ignoring SVGAConfig.enableIntroAnimation.
+ * - 'loop-only': Skip intro for this Player instance only and loop [loopStartFrame, total) directly.
+ */
+export type SectionMode = 'auto' | 'full' | 'loop-only'
 
 export interface PlayerConfig {
   /**
@@ -420,6 +447,10 @@ export interface PlayerConfig {
    */
   isUseIntersectionObserver: boolean
   /**
+   * 是否在自动两段模式下启用内置可见性门控（IntersectionObserver 与 visibilitychange），默认值 true
+   */
+  isAutoVisibilityControl: boolean
+  /**
    * 是否使用避免执行延迟，默认值 false
    * 开启后使用 `WebWorker` 确保动画按时执行（避免个别情况下浏览器延迟或停止执行动画任务）
    */
@@ -430,6 +461,11 @@ export interface PlayerConfig {
   isOpenNoExecutionDelay: boolean
 
   /**
+   * Two-stage sectioned SVGA playback mode, default 'auto'.
+   */
+  sectionMode: SectionMode
+
+  /**
    * Renderer instances to try in order.
    * Example: [new WebGLRenderer(), new CanvasRenderer()]
    * Default: Uses CanvasRenderer only
@@ -437,4 +473,9 @@ export interface PlayerConfig {
   renderers?: IRenderer[]
 }
 
-export type PlayerConfigOptions = Partial<PlayerConfig>
+export type PlayerConfigOptions = Partial<
+  Omit<PlayerConfig, 'fillMode' | 'playMode'> & {
+    fillMode: PlayerFillMode
+    playMode: PlayerPlayMode
+  }
+>

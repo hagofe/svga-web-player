@@ -30,6 +30,8 @@ interface CachedAtlas {
 
 // Global cache for shared atlases (keyed by a hash of bitmap keys)
 const atlasCache: Map<string, CachedAtlas> = new Map()
+const bitmapIds = new WeakMap<object, number>()
+let nextBitmapId = 0
 
 export class TextureAtlas {
   private _canvas: OffscreenCanvas | HTMLCanvasElement
@@ -45,7 +47,19 @@ export class TextureAtlas {
    */
   static getOrCreate(bitmaps: Record<string, Bitmap>): TextureAtlas {
     // Create a cache key from bitmap keys (sorted for consistency)
-    const cacheKey = Object.keys(bitmaps).sort().join('|')
+    const cacheKey = JSON.stringify(
+      Object.keys(bitmaps)
+        .sort()
+        .map((key) => {
+          const bitmap = bitmaps[key]
+          let id = bitmapIds.get(bitmap)
+          if (id === undefined) {
+            id = ++nextBitmapId
+            bitmapIds.set(bitmap, id)
+          }
+          return [key, id]
+        })
+    )
 
     const cached = atlasCache.get(cacheKey)
     if (cached) {
@@ -73,6 +87,10 @@ export class TextureAtlas {
       cached.refCount--
       if (cached.refCount <= 0) {
         atlasCache.delete(this._cacheKey)
+        this._regions.clear()
+        this._canvas.width = 0
+        this._canvas.height = 0
+        this._cacheKey = null
       }
     }
   }

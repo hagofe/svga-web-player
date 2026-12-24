@@ -20,7 +20,9 @@ import {
   ReplaceElement,
   DynamicElement,
   DrawCmd,
-  Video
+  Video,
+  ReplaceElements,
+  DynamicElements
 } from '../../../types'
 import { DrawOp } from '../../../path-compiler'
 import { TextureAtlas } from '../shared/texture-atlas'
@@ -48,6 +50,9 @@ interface RegisteredPlayer {
   targetCtx: CanvasRenderingContext2D
   videoEntity: Video
   bitmapsCache: Record<string, Bitmap>
+  /** From the renderer options, so an intro entity uses the Player's elements too. */
+  replaceElements: ReplaceElements
+  dynamicElements: DynamicElements
   atlas: TextureAtlas | null
   atlasTexture: WebGLTexture | null
 }
@@ -56,7 +61,9 @@ interface RegisteredPlayer {
  * SharedWebGLRenderer - 全局单例
  */
 export class SharedWebGLRenderer {
-  private static _instance: SharedWebGLRenderer | null = null
+  // A static initializer would emit a top-level assignment on older targets
+  // and prevent consumers from tree-shaking WebGL and earcut.
+  declare private static _instance?: SharedWebGLRenderer | null
 
   private _offscreenCanvas: OffscreenCanvas
   private _gl: WebGL2RenderingContext
@@ -167,7 +174,11 @@ export class SharedWebGLRenderer {
     id: string,
     targetCanvas: HTMLCanvasElement,
     videoEntity: Video,
-    bitmapsCache: Record<string, Bitmap>
+    bitmapsCache: Record<string, Bitmap>,
+    elements: {
+      replaceElements: ReplaceElements
+      dynamicElements: DynamicElements
+    }
   ): void {
     // 如果已注册，先注销
     if (this._players.has(id)) {
@@ -216,6 +227,8 @@ export class SharedWebGLRenderer {
       targetCtx,
       videoEntity,
       bitmapsCache,
+      replaceElements: elements.replaceElements,
+      dynamicElements: elements.dynamicElements,
       atlas,
       atlasTexture
     })
@@ -267,6 +280,8 @@ export class SharedWebGLRenderer {
       targetCtx,
       videoEntity,
       bitmapsCache,
+      replaceElements,
+      dynamicElements,
       atlas,
       atlasTexture
     } = player
@@ -300,8 +315,8 @@ export class SharedWebGLRenderer {
     // Draw all sprites
     for (const sprite of videoEntity.sprites) {
       const bitmap = bitmapsCache[sprite.imageKey]
-      const replaceElement = videoEntity.replaceElements[sprite.imageKey]
-      const dynamicElement = videoEntity.dynamicElements[sprite.imageKey]
+      const replaceElement = replaceElements[sprite.imageKey]
+      const dynamicElement = dynamicElements[sprite.imageKey]
 
       this.drawSprite(
         sprite,
@@ -341,7 +356,8 @@ export class SharedWebGLRenderer {
     atlas: TextureAtlas,
     atlasTexture: WebGLTexture
   ): void {
-    const frame = sprite.frames[currentFrame]
+    const frame = sprite.frames[currentFrame - (sprite.frameOffset ?? 0)]
+    if (!frame) return
     if (frame.alpha < 0.05) return
 
     const transform = frame.transform ?? {

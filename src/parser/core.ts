@@ -1,4 +1,5 @@
 import { Movie, RawImages, Video } from '../types'
+import { probeSections, readSection, type SectionSource } from './sections'
 import { unzlibSync } from 'fflate'
 import { com } from './svga.pb.js'
 import { VideoEntity } from './video-entity'
@@ -55,7 +56,55 @@ export async function parseWithCore(
   const dataHeader = new Uint8Array(buffer, 0, 4)
   if (Utils.getVersion(dataHeader) !== 2)
     throw new Error('this parser only support version@2 of SVGA.')
-  const inflateData = unzlibSync(new Uint8Array(buffer))
+  const video = await parseBufferWithCore(new Uint8Array(buffer), options)
+  video.sourceUrl = url
+  return video
+}
+
+export async function parseBufferWithCore(
+  data: Uint8Array,
+  options: ParserCoreOptions
+): Promise<Video> {
+  const metadata = probeSections(data)
+  if (metadata)
+    return parseSectionWithCore(
+      {
+        data,
+        metadata,
+        backend: 'js',
+        disableBitmap: options.isDisableImageBitmapShim,
+        imageConcurrency: options.maxImageDecodeConcurrency
+      },
+      false
+    )
+  return decodeMovie(unzlibSync(data), options)
+}
+
+/** `shared` lists image keys the loop entity already decoded; an intro read skips them. */
+export async function parseSectionWithCore(
+  source: SectionSource,
+  intro: boolean,
+  shared: string[] = []
+): Promise<Video> {
+  const section = readSection(source, intro, shared)
+  const video = await decodeMovie(section.protobuf, {
+    isDisableImageBitmapShim: source.disableBitmap,
+    maxImageDecodeConcurrency: source.imageConcurrency
+  })
+  video.sprites.forEach((sprite, index) => {
+    sprite.frameOffset = section.offsets[index]
+  })
+  if (!intro) {
+    video.loopStartFrame = source.metadata.cut
+    video.sections = source
+  }
+  return video
+}
+
+async function decodeMovie(
+  inflateData: Uint8Array,
+  options: ParserCoreOptions
+): Promise<Video> {
   const movie = MovieEntity.decode(inflateData) as unknown as Movie
   const images: RawImages = {}
 
@@ -65,23 +114,35 @@ export async function parseWithCore(
   const concurrency =
     options.maxImageDecodeConcurrency ?? DEFAULT_IMAGE_DECODE_CONCURRENCY
 
-  await forEachWithConcurrency(
-    imageKeys,
-    async (key) => {
-      const image = movie.images[key]
-      const createBitmap = globalThis.createImageBitmap
-      if (
-        !options.isDisableImageBitmapShim &&
-        typeof createBitmap === 'function'
-      ) {
-        images[key] = await createBitmap(new Blob([image as BlobPart]))
-      } else {
-        const value = uint8ArrayToString(image)
-        images[key] = btoa(value)
-      }
-    },
-    concurrency
-  )
+  let failed = false
+  try {
+    await forEachWithConcurrency(
+      imageKeys,
+      async (key) => {
+        if (failed) return
+        const image = movie.images[key]
+        const createBitmap = globalThis.createImageBitmap
+        if (
+          !options.isDisableImageBitmapShim &&
+          typeof createBitmap === 'function'
+        ) {
+          const bitmap = await createBitmap(new Blob([image as BlobPart]))
+          if (failed) bitmap.close()
+          else images[key] = bitmap
+        } else {
+          const value = uint8ArrayToString(image)
+          images[key] = btoa(value)
+        }
+      },
+      concurrency
+    )
 
-  return new VideoEntity(movie, images)
+    return new VideoEntity(movie, images)
+  } catch (error) {
+    failed = true
+    Object.values(images).forEach((image) => {
+      if (typeof image !== 'string' && 'close' in image) image.close()
+    })
+    throw error
+  }
 }
